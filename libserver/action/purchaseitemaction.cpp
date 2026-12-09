@@ -132,7 +132,7 @@ LibG::Message PurchaseItemAction::del(LibG::Message *msg) {
     const QVariantMap old = res.first();
     ItemUtil util(mDb);
     util.updateStockCardCount(old["barcode"].toString(), 0, STOCK_CARD_TYPE::PURCHASE, msg->data("id").toInt(), true);
-    updatePurchaseTotal(old["puchase_id"].toInt());
+    updatePurchaseTotal(old["purchase_id"].toInt());
     return message;
 }
 
