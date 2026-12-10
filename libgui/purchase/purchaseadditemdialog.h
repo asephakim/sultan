@@ -47,6 +47,7 @@ class PurchaseAddItemDialog : public QDialog, public LibG::MessageHandler {
   private:
     Ui::PurchaseAddItemDialog *ui;
     int mPurchaseId = 0;
+    int mSupplierId = 0;
     int mId = 0;
     bool mIsAgain = false;
     bool mIsClosing = false;
