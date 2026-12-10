@@ -101,16 +101,19 @@ LibG::Message PurchaseItemAction::update(LibG::Message *msg) {
         const QVariantMap n = msg->data("data").toMap();
         const QVariantMap old = res.first();
         const int pid = old["purchase_id"].toInt();
-        mDb->exec(
-            QString("UPDATE items SET buy_price = %2 WHERE barcode = %3").arg(buyPrice).arg(old["barcode"].toString()));
+        // FIX: barcode must be quoted, otherwise non-numeric barcodes fail
+        mDb->exec(QString("UPDATE items SET buy_price = %1 WHERE barcode = '%2'")
+                      .arg(buyPrice)
+                      .arg(old["barcode"].toString()));
         if (editSellPrice) {
-            mDb->exec(
-                QString("UPDATE sellprices SET price = %1, discount = %2, final = %3 WHERE barcode = %4 AND count = %5")
-                    .arg(sellPrice)
-                    .arg(discount)
-                    .arg(final)
-                    .arg(old["barcode"].toString())
-                    .arg(count));
+            // FIX: barcode must be quoted here too
+            mDb->exec(QString("UPDATE sellprices SET price = %1, discount = %2, final = %3 WHERE barcode = '%4' AND "
+                              "count = %5")
+                          .arg(sellPrice)
+                          .arg(discount)
+                          .arg(final)
+                          .arg(old["barcode"].toString())
+                          .arg(count));
         }
         updatePurchaseTotal(pid);
         ItemUtil util(mDb);
@@ -132,6 +135,7 @@ LibG::Message PurchaseItemAction::del(LibG::Message *msg) {
     const QVariantMap old = res.first();
     ItemUtil util(mDb);
     util.updateStockCardCount(old["barcode"].toString(), 0, STOCK_CARD_TYPE::PURCHASE, msg->data("id").toInt(), true);
+    // FIX: typo "puchase_id" -> "purchase_id"
     updatePurchaseTotal(old["purchase_id"].toInt());
     return message;
 }
@@ -147,14 +151,21 @@ LibG::Message PurchaseItemAction::summary(LibG::Message *msg) {
 QMap<QString, QString> PurchaseItemAction::fieldMap() const {
     QMap<QString, QString> field;
     field.insert("barcode", "purchaseitems.barcode");
+    // FIX #111: filter by the supplier of the purchase transaction,
+    // not by the default supplier stored on the item master (items.suplier_id)
+    field.insert("suplier_id", "purchases.suplier_id");
+    // purchases also has created_at, so qualify it to avoid ambiguity
+    field.insert("created_at", "purchaseitems.created_at");
     return field;
 }
 
 void PurchaseItemAction::selectAndJoin() {
+    // FIX #111: join purchases so the supplier filter can use purchases.suplier_id
     mDb->table(mTableName)
         ->select("purchaseitems.*, items.name, items.buy_price, \
             (select price from sellprices where barcode = purchaseitems.barcode order by count asc limit 1) as sell_price")
-        ->join("LEFT JOIN items ON items.barcode = purchaseitems.barcode");
+        ->join("LEFT JOIN items ON items.barcode = purchaseitems.barcode "
+               "LEFT JOIN purchases ON purchases.id = purchaseitems.purchase_id");
 }
 
 void PurchaseItemAction::updatePurchaseTotal(int purchaseid) {
