@@ -42,6 +42,7 @@ class AddItemDialog : public QDialog, public LibG::MessageHandler {
     void setAsUpdate();
     void disableAddAgain();
     void setBarcode(const QString &barcode);
+    void setSupplier(int supplierId);
     inline bool isSuccess() { return mIsSuccess; }
 
   protected:
