@@ -57,6 +57,12 @@ PurchaseAddItemDialog::PurchaseAddItemDialog(LibG::MessageBus *bus, int purchase
     connect(ui->doubleBuyPrice, SIGNAL(valueChanged(double)), SLOT(calculateMargin()));
     connect(ui->pushSearch, SIGNAL(clicked(bool)), SLOT(openSearchItem()));
     ui->doubleBuyPrice->setEnabled(false);
+
+    // Ambil data pembelian untuk tahu supplier-nya, dipakai saat AddItemDialog dibuka
+    Message msg(MSG_TYPE::PURCHASE, MSG_COMMAND::GET);
+    msg.addData("id", mPurchaseId);
+    sendMessage(&msg);
+
 }
 
 PurchaseAddItemDialog::~PurchaseAddItemDialog() { delete ui; }
@@ -93,7 +99,11 @@ void PurchaseAddItemDialog::fill(const QVariantMap &data) {
 }
 
 void PurchaseAddItemDialog::messageReceived(LibG::Message *msg) {
-    if (msg->isTypeCommand(MSG_TYPE::ITEM, MSG_COMMAND::GET)) {
+    if (msg->isTypeCommand(MSG_TYPE::PURCHASE, MSG_COMMAND::GET)) {
+        if (msg->isSuccess()) {
+            mSupplierId = msg->data("suplier_id").toInt();
+        }
+    } else if (msg->isTypeCommand(MSG_TYPE::ITEM, MSG_COMMAND::GET)) {
         if (msg->isSuccess()) {
             int flag = msg->data("flag").toInt();
             if ((flag & ITEM_FLAG::PURCHASE) == 0) {
@@ -278,6 +288,7 @@ void PurchaseAddItemDialog::addNewItemClicked() {
     dialog.reset(false);
     dialog.disableAddAgain();
     dialog.setBarcode(ui->lineBarcode->text());
+    dialog.setSupplier(mSupplierId);
     dialog.exec();
     if (dialog.isSuccess()) {
         barcodeDone();
