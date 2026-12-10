@@ -1,5 +1,5 @@
 /*
- * purchaseadditemdialog.cpp
+ * purchaseadddialog.cpp
  * Copyright 2017 - ~, Apin <apin.klas@gmail.com>
  *
  * This file is part of Sultan.
@@ -17,17 +17,16 @@
  * You should have received a copy of the GNU General Public License along with
  * this program. If not, see <http://www.gnu.org/licenses/>.
  */
-#include "purchaseadditemdialog.h"
-#include "cashier/searchitemdialog.h"
-#include "db_constant.h"
+#include "purchaseadddialog.h"
+#include "dbutil.h"
 #include "flashmessagemanager.h"
 #include "global_constant.h"
+#include "global_setting_const.h"
 #include "guiutil.h"
-#include "item/additemdialog.h"
-#include "keyevent.h"
 #include "message.h"
 #include "preference.h"
-#include "ui_purchaseadditemdialog.h"
+#include "ui_purchaseadddialog.h"
+#include "usersession.h"
 #include "util.h"
 #include <QDebug>
 #include <QMessageBox>
@@ -35,283 +34,153 @@
 using namespace LibGUI;
 using namespace LibG;
 
-PurchaseAddItemDialog::PurchaseAddItemDialog(LibG::MessageBus *bus, int purchaseId, QWidget *parent)
-    : QDialog(parent), ui(new Ui::PurchaseAddItemDialog), mPurchaseId(purchaseId) {
+PurchaseAddDialog::PurchaseAddDialog(LibG::MessageBus *bus, QWidget *parent)
+    : QDialog(parent), ui(new Ui::PurchaseAddDialog) {
     ui->setupUi(this);
     setMessageBus(bus);
-    auto ke = new KeyEvent(this);
-    ke->addConsumeKey(Qt::Key_Return);
-    ke->addConsumeKey(Qt::Key_Enter);
-    ke->addConsumeKey(Qt::Key_Tab);
-    ui->lineBarcode->installEventFilter(ke);
-    connect(ke, SIGNAL(keyPressed(QObject *, QKeyEvent *)), SLOT(barcodeDone()));
+    ui->dateCreated->setCalendarPopup(true);
+    ui->dateDeadline->setCalendarPopup(true);
+    ui->comboPaymentType->addItem(tr("Direct"), PURCHASEPAYMENT::DIRECT);
+    ui->comboPaymentType->addItem(tr("With Deadline"), PURCHASEPAYMENT::TEMPO);
     connect(ui->pushSave, SIGNAL(clicked(bool)), SLOT(saveClicked()));
-    connect(ui->pushSaveAgain, SIGNAL(clicked(bool)), SLOT(saveAgainClicked()));
-    connect(ui->doubleCount, SIGNAL(valueChanged(double)), SLOT(calculateDiscount()));
-    connect(ui->doubleCount, SIGNAL(valueChanged(double)), SLOT(unitPriceChanged()));
-    connect(ui->doublePrice, SIGNAL(valueChanged(double)), SLOT(unitPriceChanged()));
-    connect(ui->doubleTotal, SIGNAL(valueChanged(double)), SLOT(totalPriceChanged()));
-    connect(ui->lineDiscountFormula, SIGNAL(textChanged(QString)), SLOT(calculateDiscount()));
-    connect(ui->pushAddNewItem, SIGNAL(clicked(bool)), SLOT(addNewItemClicked()));
-    connect(ui->doubleSellPrice, SIGNAL(valueChanged(double)), SLOT(calculateMargin()));
-    connect(ui->doubleBuyPrice, SIGNAL(valueChanged(double)), SLOT(calculateMargin()));
-    connect(ui->pushSearch, SIGNAL(clicked(bool)), SLOT(openSearchItem()));
-    ui->doubleBuyPrice->setEnabled(false);
-
-    // Ambil data pembelian untuk tahu supplier-nya, dipakai saat AddItemDialog dibuka
-    Message msg(MSG_TYPE::PURCHASE, MSG_COMMAND::GET);
-    msg.addData("id", mPurchaseId);
+    connect(ui->comboPaymentType, SIGNAL(currentIndexChanged(int)), SLOT(typeChanged()));
+    connect(ui->lineDiscountFormula, SIGNAL(textChanged(QString)), SLOT(calculateTotal()));
+    typeChanged();
+    Message msg(MSG_TYPE::BANK, MSG_COMMAND::QUERY);
     sendMessage(&msg);
-
 }
 
-PurchaseAddItemDialog::~PurchaseAddItemDialog() { delete ui; }
+PurchaseAddDialog::~PurchaseAddDialog() { delete ui; }
 
-void PurchaseAddItemDialog::reset() {
-    GuiUtil::clearAll(QList<QWidget *>() << ui->lineBarcode << ui->labelName << ui->doubleBuyPrice << ui->doubleCount
-                                         << ui->doubleSellPrice << ui->doublePrice << ui->doubleTotal);
-    GuiUtil::enableWidget(false, QList<QWidget *>() << ui->doubleCount << ui->doublePrice << ui->pushSave
-                                                    << ui->pushSaveAgain << ui->lineDiscountFormula << ui->doubleTotal);
-    ui->lineBarcode->setFocus(Qt::TabFocusReason);
-    ui->lineBarcode->setReadOnly(false);
-    ui->lineDiscountFormula->clear();
+void PurchaseAddDialog::reset() {
+    ui->dateCreated->setDate(QDate::currentDate());
+    ui->dateDeadline->setDate(QDate::currentDate().addDays(7));
+    ui->lineNumber->clear();
+    ui->comboSuplier->setCurrentIndex(0);
+    mCurrentSuplier = 0;
+    ui->dateCreated->setFocus(Qt::TabFocusReason);
     mId = 0;
-    ui->pushSaveAgain->show();
-    ui->pushAddNewItem->hide();
+    ui->pushSave->setEnabled(true);
+    ui->groupBox->hide();
+    this->adjustSize();
 }
 
-void PurchaseAddItemDialog::fill(const QVariantMap &data) {
+void PurchaseAddDialog::fill(const QVariantMap &data) {
+    ui->dateCreated->setDate(LibDB::DBUtil::sqlDateToDate(data["created_at"].toString()));
+    ui->dateDeadline->setDate(LibDB::DBUtil::sqlDateToDate(data["deadline"].toString()));
+    ui->lineNumber->setText(data["number"].toString());
+    mCurrentSuplier = data["suplier_id"].toInt();
+    GuiUtil::selectCombo(ui->comboSuplier, mCurrentSuplier);
+    ui->dateCreated->setFocus(Qt::TabFocusReason);
+    ui->pushSave->setEnabled(true);
+    mTotal = data["total"].toDouble();
+    mBankId = data["bank_id"].toInt();
+    const QString &discFormula = data["discount_formula"].toString();
+    ui->lineDiscountFormula->setText(discFormula);
+    if (discFormula.isEmpty())
+        calculateTotal();
     mId = data["id"].toInt();
-    // mBuyPrice = data["buy_price"].toDouble();
-    ui->lineBarcode->setText(data["barcode"].toString());
-    ui->lineBarcode->setReadOnly(true);
-    ui->labelName->setText(data["name"].toString());
-    ui->doubleCount->setValue(data["count"].toDouble());
-    mOldCount = data["count"].toDouble();
-    ui->doublePrice->setValue(data["price"].toDouble());
-    ui->lineDiscountFormula->setText(data["discount_formula"].toString());
-    ui->doubleCount->setFocus();
-    ui->pushSaveAgain->hide();
-    ui->pushAddNewItem->hide();
-    Message msg(MSG_TYPE::ITEM, MSG_COMMAND::GET);
-    msg.addData("barcode", ui->lineBarcode->text());
-    sendMessage(&msg);
+    ui->groupBox->show();
+    this->adjustSize();
 }
 
-void PurchaseAddItemDialog::messageReceived(LibG::Message *msg) {
-    if (msg->isTypeCommand(MSG_TYPE::PURCHASE, MSG_COMMAND::GET)) {
+void PurchaseAddDialog::messageReceived(LibG::Message *msg) {
+    if (msg->isType(MSG_TYPE::SUPLIER)) {
+        const QVariantList &list = msg->data("data").toList();
+        populateSuplier(list);
+    } else if (msg->isType(MSG_TYPE::PURCHASE)) {
         if (msg->isSuccess()) {
-            mSupplierId = msg->data("suplier_id").toInt();
-        }
-    } else if (msg->isTypeCommand(MSG_TYPE::ITEM, MSG_COMMAND::GET)) {
-        if (msg->isSuccess()) {
-            int flag = msg->data("flag").toInt();
-            if ((flag & ITEM_FLAG::PURCHASE) == 0) {
-                QMessageBox::critical(this, tr("Error"), tr("Item is not purchaseable"));
-                ui->lineBarcode->selectAll();
-                return;
-            }
-            mLastBarcode = ui->lineBarcode->text();
-            mSellPrice = msg->data("sell_price").toDouble();
-            mSellDiscountFormula = msg->data("sell_discount_formula").toString();
-            mSellDiscount = msg->data("sell_discount").toDouble();
-            mSellFinal = msg->data("sell_final").toDouble();
-            mSellCount = msg->data("sell_count").toFloat();
-            mBuyPrice = msg->data("buy_price").toDouble();
-            mCurrentStock = msg->data("stock").toFloat();
-            ui->labelName->setText(msg->data("name").toString());
-            ui->labelName->setStyleSheet("color: black");
-            ui->doubleBuyPrice->setValue(mBuyPrice);
-            ui->doubleSellPrice->setValue(mSellPrice);
-            GuiUtil::enableWidget(true, QList<QWidget *>()
-                                            << ui->doubleCount << ui->doublePrice << ui->pushSave << ui->pushSaveAgain
-                                            << ui->lineDiscountFormula << ui->doubleTotal);
-            ui->doubleCount->setFocus(Qt::TabFocusReason);
-            getPurchaseItem(ui->lineBarcode->text());
-        } else {
-            ui->labelName->setText(tr("Item with barcode not found"));
-            ui->labelName->setStyleSheet("color: red");
-            ui->pushAddNewItem->show();
-            ui->pushAddNewItem->setFocus(Qt::TabFocusReason);
-            return;
-        }
-    } else if (msg->isType(MSG_TYPE::PURCHASE_ITEM)) {
-        if (msg->isSuccess()) {
-            if (msg->isCommand(MSG_COMMAND::INSERT)) {
-                FlashMessageManager::showMessage(tr("Purchase item added successfully"));
-                emit addSuccess();
-                if (!mIsAgain)
-                    hide();
-                else {
-                    reset();
-                }
-            } else if (msg->isCommand(MSG_COMMAND::UPDATE)) {
-                FlashMessageManager::showMessage(tr("Purchase item updated successfully"));
-                hide();
-                emit updateSuccess(mId);
-            } else if (msg->isCommand(MSG_COMMAND::QUERY)) {
-                const QVariantList &l = msg->data("data").toList();
-                if (!l.isEmpty()) {
-                    const QVariantMap &d = l[0].toMap();
-                    mId = d["id"].toInt();
-                    ui->doubleCount->setValue(d["count"].toFloat());
-                    ui->doublePrice->setValue(d["price"].toDouble());
-                    ui->lineDiscountFormula->setText(d["discount_formula"].toString());
-                    calculateDiscount();
-                    ui->doubleCount->selectAll();
-                }
+            hide();
+            if (mId > 0) {
+                FlashMessageManager::showMessage(tr("Purchase added successfully"));
+                emit successUpdate(mId);
+            } else {
+                FlashMessageManager::showMessage(tr("Purchase added successfully"));
+                emit successAdd();
             }
         } else {
             QMessageBox::critical(this, tr("Error"), msg->data("error").toString());
+            ui->pushSave->setEnabled(true);
+        }
+    } else if (msg->isTypeCommand(MSG_TYPE::BANK, MSG_COMMAND::QUERY)) {
+        if (msg->isSuccess()) {
+            const QVariantList &l = msg->data("data").toList();
+            ui->comboBank->addItem(tr("Cash"), 0);
+            for (int i = 0; i < l.size(); i++) {
+                const QVariantMap &data = l[i].toMap();
+                int id = data["id"].toInt();
+                ui->comboBank->addItem(data["name"].toString(), id);
+            }
+            GuiUtil::selectCombo(ui->comboBank, mBankId);
         }
     }
 }
 
-void PurchaseAddItemDialog::showEvent(QShowEvent *event) {
-    mIsClosing = false;
+void PurchaseAddDialog::showEvent(QShowEvent *event) {
+    Message msg(MSG_TYPE::SUPLIER, MSG_COMMAND::QUERY);
+    msg.setLimit(-1);
+    sendMessage(&msg);
     QDialog::showEvent(event);
 }
 
-void PurchaseAddItemDialog::closeEvent(QCloseEvent *event) {
-    mIsClosing = true;
-    QDialog::closeEvent(event);
+void PurchaseAddDialog::populateSuplier(const QVariantList &list) {
+    ui->comboSuplier->clear();
+    ui->comboSuplier->addItem(tr("-- Select Suplier --"), 0);
+    for (auto &d : list) {
+        const QVariantMap &m = d.toMap();
+        ui->comboSuplier->addItem(m["name"].toString(), m["id"].toInt());
+    }
+    GuiUtil::selectCombo(ui->comboSuplier, mCurrentSuplier);
 }
 
-void PurchaseAddItemDialog::save() {
-    if (ui->doubleCount->value() == 0) {
-        QMessageBox::critical(this, tr("Error"), tr("Count and price can not zero value"));
+void PurchaseAddDialog::saveClicked() {
+    if (GuiUtil::anyEmpty(QList<QWidget *>() << ui->lineNumber << ui->comboSuplier)) {
+        QMessageBox::critical(this, tr("Error"), tr("Please fill required field"));
         return;
     }
-    if (mLastBarcode != ui->lineBarcode->text()) {
-        QMessageBox::critical(this, tr("Error"), tr("Barcode has problem, please redo the input"));
+    const QString &discFormula = ui->lineDiscountFormula->text();
+    if (discFormula.contains(" ")) {
+        QMessageBox::critical(this, tr("Error"), tr("Discount formula can not consist space[s]"));
         return;
     }
-    LibG::Message msg(MSG_TYPE::PURCHASE_ITEM, MSG_COMMAND::INSERT);
-    QVariantMap data;
-    data.insert("count", ui->doubleCount->value());
-    data.insert("price", ui->doublePrice->value());
-    data.insert("total", ui->doublePrice->value() * ui->doubleCount->value());
-    data.insert("discount_formula", ui->lineDiscountFormula->text());
-    data.insert("discount", mDiscount);
-    data.insert("final", mTotal - (ui->doubleCount->value() * mDiscount));
-    data.insert("buy_price", ui->doubleBuyPrice->value());
-    if (mSellPrice != ui->doubleSellPrice->value()) {
-        data.insert("sell_price", ui->doubleSellPrice->value());
-        data.insert("sell_count", mSellCount);
-        data.insert("sell_discount", mSellDiscount);
-        data.insert("sell_final", mSellFinal);
+    if (!Util::isValidDiscountFormula(discFormula)) {
+        QMessageBox::critical(this, tr("Error"), tr("Discount formula not valid"));
+        return;
     }
+    QVariantMap d;
+    d.insert("created_at", ui->dateCreated->date().toString("yyyy-MM-dd"));
+    d.insert("number", ui->lineNumber->text());
+    d.insert("suplier_id", ui->comboSuplier->currentData());
+    d.insert("deadline", ui->dateDeadline->date().toString("yyyy-MM-dd"));
+    d.insert("payment_type", ui->comboPaymentType->currentData().toInt());
+    d.insert("discount_formula", ui->lineDiscountFormula->text());
+    d.insert("user_id", UserSession::id());
+    d.insert("machine_id", Preference::getInt(SETTING::MACHINE_ID));
+    if (ui->comboPaymentType->currentData().toInt() == PURCHASEPAYMENT::DIRECT)
+        d.insert("bank_id", ui->comboBank->currentData());
+    Message msg(MSG_TYPE::PURCHASE, MSG_COMMAND::INSERT);
     if (mId > 0) {
         msg.setCommand(MSG_COMMAND::UPDATE);
+        double discount = Util::calculateDiscount(ui->lineDiscountFormula->text(), mTotal);
+        d.insert("discount", discount);
+        d.insert("final", mTotal - discount);
         msg.addData("id", mId);
-        msg.addData("data", data);
+        msg.addData("data", d);
     } else {
-        data.insert("barcode", ui->lineBarcode->text());
-        data.insert("purchase_id", mPurchaseId);
-        msg.setData(data);
+        msg.setData(d);
     }
     sendMessage(&msg);
+    ui->pushSave->setEnabled(false);
 }
 
-void PurchaseAddItemDialog::getPurchaseItem(const QString &barcode) {
-    Message msg(MSG_TYPE::PURCHASE_ITEM, MSG_COMMAND::QUERY);
-    msg.addFilter("purchase_id", COMPARE::EQUAL, mPurchaseId);
-    msg.addFilter("barcode", COMPARE::EQUAL, barcode);
-    sendMessage(&msg);
+void PurchaseAddDialog::typeChanged() {
+    ui->dateDeadline->setEnabled(ui->comboPaymentType->currentData().toInt() != PURCHASEPAYMENT::DIRECT);
+    ui->comboBank->setEnabled(ui->comboPaymentType->currentData().toInt() == PURCHASEPAYMENT::DIRECT);
 }
 
-void PurchaseAddItemDialog::barcodeDone() {
-    if (mIsClosing)
-        return;
-    if (ui->lineBarcode->text().isEmpty()) {
-        QMessageBox::critical(this, tr("Error"), tr("Make sure barcode is filled"));
-        ui->lineBarcode->setFocus();
-        return;
-    }
-    Message msg(MSG_TYPE::ITEM, MSG_COMMAND::GET);
-    msg.addData("barcode", ui->lineBarcode->text());
-    sendMessage(&msg);
-}
-
-void PurchaseAddItemDialog::saveAgainClicked() {
-    mIsAgain = true;
-    save();
-}
-
-void PurchaseAddItemDialog::saveClicked() {
-    mIsAgain = false;
-    save();
-}
-
-void PurchaseAddItemDialog::unitPriceChanged() {
-    ui->doubleTotal->blockSignals(true);
-    ui->doubleTotal->setValue(ui->doubleCount->value() * ui->doublePrice->value());
-    ui->doubleTotal->blockSignals(false);
-    calculateDiscount();
-}
-
-void PurchaseAddItemDialog::totalPriceChanged() {
-    ui->doublePrice->blockSignals(true);
-    ui->doublePrice->setValue(ui->doubleTotal->value() / ui->doubleCount->value());
-    ui->doublePrice->blockSignals(false);
-    calculateDiscount();
-}
-
-void PurchaseAddItemDialog::calculateDiscount() {
-    mDiscount = Util::calculateDiscount(ui->lineDiscountFormula->text(), ui->doublePrice->value());
-    mTotal = ui->doublePrice->value() * ui->doubleCount->value();
-    ui->labelDiscount->setText(Preference::formatMoney(mDiscount));
-    ui->labelPriceDisc->setText(Preference::formatMoney(ui->doublePrice->value() - mDiscount));
-    ui->labelTotal->setText(Preference::formatMoney(mTotal - (mDiscount * ui->doubleCount->value())));
-    calculateBuyPriceSuggestion();
-}
-
-void PurchaseAddItemDialog::calculateBuyPriceSuggestion() {
-    double single = ui->doublePrice->value() - mDiscount;
-    if (mId <= 0) {
-        if (mCurrentStock <= 0) {
-            ui->doubleBuyPrice->setValue(single);
-        } else {
-            double val = ((mCurrentStock * mBuyPrice) + (single * ui->doubleCount->value())) /
-                         (mCurrentStock + ui->doubleCount->value());
-            ui->doubleBuyPrice->setValue(val);
-        }
-    } else {
-        float diff = ui->doubleCount->value() - mOldCount;
-        double val = ((mCurrentStock * mBuyPrice) + (single * diff)) / (mCurrentStock + diff);
-        ui->doubleBuyPrice->setValue(val);
-    }
-}
-
-void PurchaseAddItemDialog::addNewItemClicked() {
-    AddItemDialog dialog(mMessageBus, this);
-    dialog.reset(false);
-    dialog.disableAddAgain();
-    dialog.setBarcode(ui->lineBarcode->text());
-    dialog.setSupplier(mSupplierId);
-    dialog.exec();
-    if (dialog.isSuccess()) {
-        barcodeDone();
-    }
-}
-
-void PurchaseAddItemDialog::calculateMargin() {
-    mSellDiscount = Util::calculateDiscount(mSellDiscountFormula, ui->doubleSellPrice->value());
-    mSellFinal = ui->doubleSellPrice->value() - mSellDiscount;
-    double diff = mSellFinal - ui->doubleBuyPrice->value();
-    double p = 100;
-    if (ui->doubleBuyPrice->value() != 0)
-        p = diff * 100 / ui->doubleBuyPrice->value();
-    ui->labelSellDiscount->setText(Preference::formatMoney(mSellDiscount));
-    ui->labelSellFinal->setText(Preference::formatMoney(mSellFinal));
-    ui->labelMargin->setText(QString("%1 (%2%)").arg(Preference::formatMoney(diff)).arg(QString::number(p, 'f', 2)));
-}
-
-void PurchaseAddItemDialog::openSearchItem() {
-    SearchItemDialog dialog(mMessageBus, true, this);
-    dialog.exec();
-    if (dialog.isOk()) {
-        ui->lineBarcode->setText(dialog.getSelectedData()["barcode"].toString());
-        barcodeDone();
-    }
+void PurchaseAddDialog::calculateTotal() {
+    double disc = Util::calculateDiscount(ui->lineDiscountFormula->text(), mTotal);
+    ui->labelTotal->setText(Preference::formatMoney(mTotal));
+    ui->labelDiscount->setText(Preference::formatMoney(disc));
+    ui->labelFinal->setText(Preference::formatMoney(mTotal - disc));
 }
