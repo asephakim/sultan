@@ -230,6 +230,14 @@ void AddItemDialog::setBarcode(const QString &barcode) {
     ui->lineName->setFocus(Qt::TabFocusReason);
 }
 
+void AddItemDialog::setSupplier(int supplierId) {
+    mCurrentSuplier = supplierId;
+    // kalau combo supplier sudah terisi (showEvent lebih dulu jalan), langsung pilih sekarang
+    if (ui->comboSuplier->count() > 0)
+        GuiUtil::selectCombo(ui->comboSuplier, mCurrentSuplier);
+}
+
+
 void AddItemDialog::messageReceived(LibG::Message *msg) {
     if (msg->isTypeCommand(MSG_TYPE::ITEM, MSG_COMMAND::GET)) {
         if (msg->isSuccess()) {
